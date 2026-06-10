@@ -1,0 +1,401 @@
+=====================================================================
+ SHOPVERSE - FULL MANUAL TESTING SCENARIOS (Flutter + Supabase live)
+=====================================================================
+How to use this file:
+- Follow the scenarios in order (1 -> 12). Later scenarios depend on
+  earlier ones (accounts/orders created before).
+- "APP:" means do it inside the mobile app.
+- "DB CHECK:" means run the SQL in Supabase Dashboard -> SQL Editor
+  and verify the result.
+- "EXPECTED:" is what must happen for the test to PASS.
+
+Test accounts used in this file:
+  Customer 1: sara.test@gmail.com    / Pass: Test123!   (normal user)
+  Customer 2: omar.test@gmail.com    / Pass: Test123!   (normal user)
+  Admin:      admin.test@gmail.com   / Pass: Admin123!  (promoted to admin)
+
+PRECONDITIONS (do once before testing):
+  [ ] Supabase Dashboard -> Authentication -> Sign In / Providers ->
+      Email -> "Confirm email" is OFF (otherwise signup needs email
+      confirmation and you may hit the email rate limit).
+  [ ] schema.sql and seed.sql were run (6 categories, 4+ products).
+  [ ] App is running on the phone and shows the LOGIN screen.
+
+
+=====================================================================
+SCENARIO 1 - SIGN UP (new customer)
+=====================================================================
+APP:
+  1. On Login screen tap "Sign up".
+  2. Enter:
+       Full name: Sara Ahmed
+       Email:     sara.test@gmail.com
+       Phone:     +201001112233
+       Password:  Test123!
+  3. Tap "Create account".
+
+EXPECTED:
+  - No error appears.
+  - You are taken straight to the HOME screen (greeting says "Hello, Sara").
+
+DB CHECK:
+  select id, full_name, email, phone, is_admin, created_at
+  from public.users
+  where email = 'sara.test@gmail.com';
+
+EXPECTED:
+  - Exactly 1 row. full_name = 'Sara Ahmed', phone = '+201001112233',
+    is_admin = false.
+
+NEGATIVE TESTS (try these too):
+  - Sign up again with SAME email -> EXPECTED: error message shown
+    (user already registered), app does not crash.
+  - Sign up with password "123" -> EXPECTED: form error
+    "Password must be at least 6 characters".
+  - Sign up with email "abc" -> EXPECTED: form error "Enter a valid email".
+  - Leave full name empty -> EXPECTED: "Full name is required".
+
+
+=====================================================================
+SCENARIO 2 - BROWSE & SEARCH PRODUCTS
+=====================================================================
+APP (logged in as sara.test@gmail.com):
+  1. HOME screen: verify you see sections: Featured, New Arrivals,
+     Best Sellers, and a row of category circles.
+  2. Pull down to refresh -> EXPECTED: spinner appears, lists reload.
+  3. Tap the search bar, type: head
+     EXPECTED: "Wireless Headphones" appears in results.
+  4. Type: xyzxyz
+     EXPECTED: empty state "No products found" (no crash).
+  5. Go to Categories tab. Tap "Electronics".
+     EXPECTED: only electronics products are listed
+     (e.g. Wireless Headphones, Smart Watch Pro).
+
+DB CHECK (counts should match what the app shows):
+  select c.name, count(p.id) as products
+  from public.categories c
+  left join public.products p on p.category_id = c.id
+  group by c.name order by c.name;
+
+
+=====================================================================
+SCENARIO 3 - PRODUCT DETAILS + WISHLIST
+=====================================================================
+APP (as Sara):
+  1. Open product "Wireless Headphones".
+     EXPECTED: image carousel, title, price WITH discount shown
+     (old price struck through), rating stars, reviews count,
+     stock status "In stock", description.
+  2. Tap the heart icon (wishlist).
+     EXPECTED: heart turns red/filled.
+  3. Go to Wishlist tab.
+     EXPECTED: "Wireless Headphones" is listed.
+
+DB CHECK:
+  select w.id, u.email, p.title
+  from public.wishlists w
+  join public.users u on u.id = w.user_id
+  join public.products p on p.id = w.product_id
+  where u.email = 'sara.test@gmail.com';
+
+EXPECTED: 1 row with title 'Wireless Headphones'.
+
+  4. In Wishlist tab tap the trash icon on the item.
+     EXPECTED: item disappears.
+
+DB CHECK: run the same query again -> EXPECTED: 0 rows.
+
+
+=====================================================================
+SCENARIO 4 - CART OPERATIONS
+=====================================================================
+APP (as Sara):
+  1. Open "Wireless Headphones" -> tap "Add to cart".
+     EXPECTED: snackbar "Added to cart", cart badge shows 1.
+  2. Add the SAME product again from its page.
+     EXPECTED: cart badge shows 2 (quantity merged, not a new line).
+  3. Open "Running Sneakers" -> "Add to cart".
+  4. Go to Cart tab. EXPECTED:
+       - 2 line items (Headphones x2, Sneakers x1)
+       - Subtotal = (99.99 * 2) + 69.99 = 269.97
+       - Shipping = Free (subtotal >= 100)
+       - Total = 269.97
+  5. Tap "-" on Headphones until quantity = 1.
+     EXPECTED: totals update instantly: subtotal = 169.98.
+  6. Tap trash on Sneakers. EXPECTED: line removed, totals update.
+
+DB CHECK:
+  select ci.quantity, p.title
+  from public.cart_items ci
+  join public.users u on u.id = ci.user_id
+  join public.products p on p.id = ci.product_id
+  where u.email = 'sara.test@gmail.com';
+
+EXPECTED: 1 row -> Wireless Headphones, quantity 1.
+
+
+=====================================================================
+SCENARIO 5 - CHECKOUT / PLACE ORDER (the big one)
+=====================================================================
+APP (as Sara, with 1x Wireless Headphones in cart = 99.99):
+  1. Cart -> "Proceed to checkout".
+  2. Verify Full name and Phone are PRE-FILLED from the profile.
+  3. Fill:
+       Address: 12 Tahrir Street, Apt 5
+       City:    Cairo
+       Notes:   Call before delivery
+  4. EXPECTED order summary:
+       Subtotal:     $99.99
+       Shipping fee: $5.00   (because subtotal < 100)
+       Total:        $104.99
+  5. Tap "Place order".
+
+EXPECTED:
+  - Success dialog "Order placed!" appears.
+  - You are taken to the Orders screen.
+  - Order appears under "All" and "Pending" tabs with status Pending.
+  - Cart is now EMPTY (badge gone).
+
+DB CHECK 1 (order header):
+  select o.id, o.full_name, o.phone, o.shipping_address, o.city,
+         o.notes, o.shipping_fee, o.total_amount, o.status
+  from public.orders o
+  join public.users u on u.id = o.user_id
+  where u.email = 'sara.test@gmail.com'
+  order by o.created_at desc limit 1;
+
+EXPECTED: status='pending', shipping_fee=5.00, total_amount=104.99,
+          address/city/notes exactly as typed.
+
+DB CHECK 2 (order lines):
+  select oi.quantity, oi.price, p.title
+  from public.order_items oi
+  join public.products p on p.id = oi.product_id
+  where oi.order_id = '<PASTE THE ORDER ID FROM CHECK 1>';
+
+EXPECTED: 1 row -> Wireless Headphones, quantity 1, price 99.99.
+
+DB CHECK 3 (cart cleared):
+  select count(*) from public.cart_items ci
+  join public.users u on u.id = ci.user_id
+  where u.email = 'sara.test@gmail.com';
+EXPECTED: 0
+
+NEGATIVE TEST:
+  - Try checkout with empty Address -> EXPECTED: "Address is required",
+    order is NOT created.
+
+
+=====================================================================
+SCENARIO 6 - SIGN OUT / SIGN IN AGAIN (data persistence)
+=====================================================================
+APP:
+  1. Profile tab -> "Log out" -> confirm.
+     EXPECTED: you land on the LOGIN screen.
+  2. Log in with WRONG password: sara.test@gmail.com / wrong123
+     EXPECTED: error snackbar (e.g. "Invalid login credentials"),
+     stays on login screen, no crash.
+  3. Log in correctly: sara.test@gmail.com / Test123!
+     EXPECTED: HOME screen, greeting "Hello, Sara".
+  4. Go to Orders (Home -> receipt icon top-right, or Profile ->
+     Order History).
+     EXPECTED: the order from Scenario 5 is STILL there (came from DB,
+     not from memory).
+  5. Close the app COMPLETELY (swipe away) and reopen it.
+     EXPECTED: still logged in, goes straight to Home (session restored).
+
+
+=====================================================================
+SCENARIO 7 - SECOND USER IS ISOLATED (security check)
+=====================================================================
+APP:
+  1. Log out. Sign up a second user:
+       Full name: Omar Hassan
+       Email:     omar.test@gmail.com
+       Phone:     +201224445566
+       Password:  Test123!
+  2. EXPECTED after signup: Home screen, "Hello, Omar".
+  3. Check Cart -> EXPECTED: EMPTY (Sara's cart must not appear).
+  4. Check Wishlist -> EXPECTED: EMPTY.
+  5. Check Orders -> EXPECTED: EMPTY (Sara's order must NOT be visible).
+  6. Add any product to cart, then log out.
+
+This proves Row Level Security separates users' data.
+
+DB CHECK (you as project owner can see both users):
+  select email from public.users order by created_at;
+EXPECTED: sara.test@gmail.com and omar.test@gmail.com both exist.
+
+
+=====================================================================
+SCENARIO 8 - CREATE THE ADMIN ACCOUNT
+=====================================================================
+APP:
+  1. Sign up a third user:
+       Full name: Admin Tester
+       Email:     admin.test@gmail.com
+       Phone:     +201000000000
+       Password:  Admin123!
+
+DB (SQL Editor) - promote to admin:
+  update public.users set is_admin = true
+  where email = 'admin.test@gmail.com';
+
+APP:
+  2. Log out, then log in again as admin.test@gmail.com / Admin123!
+  3. Go to Profile tab.
+     EXPECTED: a new "Admin Dashboard" menu entry is visible
+     (normal users like Sara do NOT see this entry - verify by
+     comparing with Sara's profile later).
+  4. Open Admin Dashboard.
+     EXPECTED: 4 stat cards: Products (>=4), Orders (>=1),
+     Users (>=3), Revenue (>= 104.99).
+
+
+=====================================================================
+SCENARIO 9 - ADMIN: CATEGORY MANAGEMENT
+=====================================================================
+APP (as admin):
+  1. Admin Dashboard -> Categories -> "Add category".
+       Name: Toys
+     (image optional) -> Save.
+     EXPECTED: "Toys" appears in the list.
+  2. Edit "Toys" -> rename to "Toys & Games" -> Save.
+     EXPECTED: name updates in the list.
+
+DB CHECK:
+  select name from public.categories order by name;
+EXPECTED: includes 'Toys & Games'.
+
+  3. Delete "Toys & Games" -> confirm.
+     EXPECTED: removed from list.
+
+DB CHECK: same query -> EXPECTED: 'Toys & Games' is gone.
+
+
+=====================================================================
+SCENARIO 10 - ADMIN: PRODUCT MANAGEMENT
+=====================================================================
+APP (as admin):
+  1. Admin Dashboard -> Products -> "Add product".
+       Title:          Gaming Mouse
+       Description:    RGB wireless gaming mouse, 16000 DPI.
+       Price:          49.99
+       Discount price: 39.99
+       Stock:          15
+       Category:       Electronics
+       Featured:       ON
+       Images:         pick 1-2 photos from the phone gallery
+  2. Tap "Create product".
+     EXPECTED: snackbar "Product created", appears in admin list.
+
+DB CHECK:
+  select p.title, p.price, p.discount_price, p.stock, p.is_featured,
+         (select count(*) from public.product_images i
+          where i.product_id = p.id) as images
+  from public.products p where p.title = 'Gaming Mouse';
+EXPECTED: 1 row, correct numbers, images >= 1
+(also check Storage -> product-images bucket has the uploaded file).
+
+  3. CUSTOMER VIEW CHECK: the Home screen Featured section now shows
+     "Gaming Mouse" with -20% badge (39.99 vs 49.99).
+  4. Edit "Gaming Mouse": change stock to 0 -> Save.
+     EXPECTED: product page now shows "Out of stock" and the
+     "Add to cart" button is DISABLED.
+  5. Edit again: stock back to 15.
+  6. Create a junk product "DELETE ME", then delete it.
+     EXPECTED: removed from list and from DB:
+       select count(*) from public.products where title = 'DELETE ME';
+       -> 0
+
+
+=====================================================================
+SCENARIO 11 - ADMIN: ORDER MANAGEMENT (status lifecycle)
+=====================================================================
+APP (as admin):
+  1. Admin Dashboard -> Orders.
+     EXPECTED: Sara's order (104.99) is visible with her name,
+     phone, address "12 Tahrir Street, Apt 5, Cairo".
+  2. On that order change "Update status" dropdown:
+       pending -> processing
+     EXPECTED: snackbar confirms, chip color changes, order moves
+     to the "Processing" tab.
+
+DB CHECK:
+  select status from public.orders
+  where total_amount = 104.99 limit 1;
+EXPECTED: 'processing'
+
+  3. Change status again -> delivered.
+  4. CUSTOMER SIDE CHECK: log out, log in as sara.test@gmail.com,
+     open Orders -> "Delivered" tab.
+     EXPECTED: her order is there with status Delivered.
+  5. (Optional) Admin sets another order to "cancelled" ->
+     EXPECTED: revenue on the Admin Dashboard DECREASES by that
+     order's amount after refresh (cancelled orders don't count).
+
+
+=====================================================================
+SCENARIO 12 - PROFILE MANAGEMENT
+=====================================================================
+APP (as Sara):
+  1. Profile -> Edit Profile:
+       - change phone to +201009998877
+       - pick a profile photo from gallery
+     -> Save.
+     EXPECTED: snackbar "Profile updated", new photo visible in
+     the profile header.
+
+DB CHECK:
+  select full_name, phone, profile_image from public.users
+  where email = 'sara.test@gmail.com';
+EXPECTED: new phone; profile_image is a URL
+(file exists in Storage -> avatars bucket).
+
+  2. Profile -> Change Password:
+       New password:     NewPass123!
+       Confirm password: NewPass123!
+     -> Save. EXPECTED: success snackbar.
+  3. Log out, try logging in with OLD password Test123!
+     EXPECTED: error (invalid credentials).
+  4. Log in with NewPass123! -> EXPECTED: success.
+
+NEGATIVE TEST:
+  - In Change Password enter two different passwords ->
+    EXPECTED: "Passwords do not match", nothing saved.
+
+
+=====================================================================
+FINAL DATABASE SANITY REPORT (run all at once)
+=====================================================================
+  select 'users' as table_name, count(*) from public.users
+  union all select 'categories', count(*) from public.categories
+  union all select 'products',  count(*) from public.products
+  union all select 'product_images', count(*) from public.product_images
+  union all select 'cart_items', count(*) from public.cart_items
+  union all select 'wishlists',  count(*) from public.wishlists
+  union all select 'orders',     count(*) from public.orders
+  union all select 'order_items', count(*) from public.order_items;
+
+EXPECTED after all scenarios:
+  users >= 3, categories >= 6, products >= 5,
+  orders >= 1 (with matching order_items),
+  cart_items: only Omar's leftover item (or 0).
+
+
+=====================================================================
+PASS/FAIL CHECKLIST (tick as you go)
+=====================================================================
+  [ ] 1  Sign up + DB row created + validation errors work
+  [ ] 2  Browse, search, categories filter, pull-to-refresh
+  [ ] 3  Wishlist add/remove synced with DB
+  [ ] 4  Cart add/merge/quantity/remove + totals + free shipping rule
+  [ ] 5  Checkout creates order + items, clears cart, correct totals
+  [ ] 6  Logout/login, wrong password rejected, session survives restart
+  [ ] 7  Second user sees NONE of first user's data (RLS)
+  [ ] 8  Admin promotion works, dashboard stats correct
+  [ ] 9  Category create/edit/delete
+  [ ] 10 Product create (with image upload)/edit/out-of-stock/delete
+  [ ] 11 Order status lifecycle + customer sees status change
+  [ ] 12 Edit profile (photo upload), change password
+=====================================================================
